@@ -52,10 +52,12 @@ function defaultRules() {
   return {
     minNoticeMinutes: 60,
     maxDaysAhead: 30,
+    offeredDays: 10,
     slotIntervalMinutes: 30,
     bufferMinutes: 0,
     appointmentsPerBlock: 1,
     calendarColumns: 1,
+    calendarMode: 'separate',
     allowCancel: true,
     allowReschedule: true
   };

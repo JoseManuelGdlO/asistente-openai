@@ -274,7 +274,10 @@ function buildInstructions(runtime) {
     'Si getAvailableSlots devolvió solo fechas, responde con esas fechas y termina. Si devolvió los horarios de un día, copia todos y termina. Cuando la persona elija un horario, pide el nombre completo y la dirección del servicio si aún no los dijo. No llames createAppointment sin esos dos datos, copiados de sus mensajes. Después responde en el formato de salida del bot.',
     'Si la respuesta del bot es JSON, conserva ese contrato y escribe el mensaje para la persona en el campo reply.',
     `Zona horaria: ${timezone}.`,
-    `Anticipación mínima: ${rules.minNoticeMinutes} minutos. Horizonte: ${rules.maxDaysAhead} días. Preparación entre citas: ${rules.bufferMinutes} minutos.`,
+    `Anticipación mínima: ${rules.minNoticeMinutes} minutos. Horizonte: ${rules.maxDaysAhead} días. La primera consulta de días ofrece como máximo ${Math.min(30, Math.max(1, Number(rules.offeredDays) || 10))} fechas con hueco. Preparación entre citas: ${rules.bufferMinutes} minutos.`,
+    rules.calendarMode === 'combined'
+      ? 'El calendario está combinado: las citas ya registradas en Google ocupan esta agenda. Ofrece solo lo que devuelva getAvailableSlots.'
+      : 'El calendario está aparte: la disponibilidad sale solo de esta agenda.',
     `Los inicios se ofrecen cada ${Number(rules.slotIntervalMinutes) || 30} minutos; cada cita dura la duración del servicio (p. ej. 120 min con inicio 09:00 ocupa hasta 11:00). El cupo simultáneo por horario es appointmentsPerBlock.`,
     `Cancelaciones: ${rules.allowCancel ? 'permitidas' : 'no permitidas'}. Reprogramaciones: ${rules.allowReschedule ? 'permitidas' : 'no permitidas'}.`,
     formatSubprompt(timezone, today),

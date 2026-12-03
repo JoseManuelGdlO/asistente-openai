@@ -217,6 +217,84 @@ describe('agenda service execute', () => {
     expect(google.freeBusy).not.toHaveBeenCalled();
   });
 
+  it('combined calendar attaches foreign Google events and keeps the bot mirror from counting twice', async () => {
+    const listEvents = jest.fn().mockResolvedValue([
+      { id: 'g_ext', summary: 'Junta', start: SLOT_10_START, end: SLOT_10_END }
+    ]);
+    const rules = {
+      minNoticeMinutes: 60,
+      maxDaysAhead: 30,
+      offeredDays: 10,
+      slotIntervalMinutes: 30,
+      bufferMinutes: 0,
+      appointmentsPerBlock: 1,
+      calendarMode: 'combined',
+      allowCancel: true,
+      allowReschedule: true
+    };
+    const { service, appointmentsStore, settingsStore } = await setup({
+      google: fakeGoogle({ listEvents }),
+      docPatch: { rules }
+    });
+    const blocked = await service.execute('getAvailableSlots', {
+      serviceId: 'svc_a', date: '2026-11-09', preferredStart: null
+    }, { clientId: CLIENT });
+    expect(blocked.slots.map((slot) => slot.startLocal)).not.toContain(SLOT_10);
+    const booked = await create(service);
+    expect(booked.success).toBe(false);
+    expect(booked.code).toBe('slot_full');
+
+    await settingsStore.transaction(CLIENT, (doc) => ({
+      ...doc,
+      rules: { ...rules, appointmentsPerBlock: 2 }
+    }));
+    listEvents.mockResolvedValue([
+      { id: 'g_own', summary: 'Espejo', start: SLOT_10_START, end: SLOT_10_END }
+    ]);
+    await appointmentsStore.runTransaction(CLIENT, async (tx) => {
+      tx.set('apt_local', {
+        id: 'apt_local',
+        status: 'confirmed',
+        serviceId: 'svc_a',
+        start: SLOT_10_START,
+        end: SLOT_10_END,
+        eventId: 'g_own'
+      });
+    });
+    const withMirror = await service.execute('getAvailableSlots', {
+      serviceId: 'svc_a', date: '2026-11-09', preferredStart: null
+    }, { clientId: CLIENT });
+    expect(withMirror.slots.map((slot) => slot.startLocal)).toContain(SLOT_10);
+  });
+
+  it('combined preview puts a foreign Google event on the system grid', async () => {
+    const listEvents = jest.fn().mockResolvedValue([
+      { id: 'g_ext', summary: 'Junta externa', start: '2026-11-09T17:00:00.000Z', end: '2026-11-09T18:00:00.000Z' }
+    ]);
+    const { service } = await setup({
+      google: fakeGoogle({ listEvents }),
+      docPatch: {
+        rules: {
+          minNoticeMinutes: 60,
+          maxDaysAhead: 30,
+          slotIntervalMinutes: 30,
+          bufferMinutes: 0,
+          appointmentsPerBlock: 1,
+          calendarMode: 'combined',
+          allowCancel: true,
+          allowReschedule: true
+        }
+      }
+    });
+    const preview = await service.getWeekPreview(CLIENT, '2026-11-09');
+    expect(preview.calendarMode).toBe('combined');
+    expect(preview.googleEvents.map((event) => event.id)).toEqual(['g_ext']);
+    expect(preview.blocks.find((block) => block.startLocal === '2026-11-09T11:00')).toMatchObject({
+      occupied: 1,
+      full: true
+    });
+  });
+
   it('offers remaining capacity from our agenda even if Google freeBusy looks full', async () => {
     const google = fakeGoogle();
     const { service } = await setup({ google, appointmentsPerBlock: 2 });
@@ -236,6 +314,29 @@ describe('agenda service execute', () => {
     const result = await service.execute('getAvailableSlots', { serviceId: 'svc_a', date: null, preferredStart: null }, { clientId: CLIENT });
     expect(result.mode).toBe('days');
     expect(result.slots[0]).toHaveProperty('date');
+    expect(result.slotCount).toBe(10);
+  });
+
+  it('limits the day list to offeredDays', async () => {
+    const { service } = await setup({
+      docPatch: {
+        rules: {
+          minNoticeMinutes: 60,
+          maxDaysAhead: 30,
+          offeredDays: 3,
+          slotIntervalMinutes: 30,
+          bufferMinutes: 0,
+          appointmentsPerBlock: 1,
+          allowCancel: true,
+          allowReschedule: true
+        }
+      }
+    });
+    const result = await service.execute('getAvailableSlots', { serviceId: 'svc_a', date: null, preferredStart: null }, { clientId: CLIENT });
+    expect(result.success).toBe(true);
+    expect(result.mode).toBe('days');
+    expect(result.slotCount).toBe(3);
+    expect(result.slots).toHaveLength(3);
   });
 
   it('rejects unknown or inactive service', async () => {

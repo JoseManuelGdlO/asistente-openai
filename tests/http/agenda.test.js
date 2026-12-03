@@ -67,6 +67,8 @@ describe('API configuracion agenda', () => {
     expect(saved.status).toBe(200);
     expect(saved.body.agenda.services[0]).not.toHaveProperty('capacity');
     expect(saved.body.agenda.rules.appointmentsPerBlock).toBe(3);
+    expect(saved.body.agenda.rules.offeredDays).toBe(10);
+    expect(saved.body.agenda.rules.calendarMode).toBe('separate');
     expect(saved.body.agenda.hours.monday.intervals).toEqual([{ start: '09:00', end: '12:00' }]);
   });
 
