@@ -87,27 +87,29 @@ function countOccupancy({
     if (Number.isFinite(eStart) && Number.isFinite(eEnd)) ownIntervals.push([eStart, eEnd]);
   }
 
-  // Bloqueos externos de Google: como máximo +1 cupo por horario candidato.
-  // freeBusy suele devolver muchos segmentos cortos; si cada uno sumara +1,
-  // un servicio largo (p. ej. 120 min) se “llenaría” el cupo aunque solo haya
-  // ruido/eventos cortos y solo quedaría el último hueco del día.
-  let googleBlocks = false;
+  // freeBusy (sin id) cuenta como máximo +1: suele partir un mismo bloque en
+  // segmentos cortos. Cada evento con id (calendario combinado) ocupa un cupo.
+  const countedIds = new Set();
+  let anonymousBusy = false;
   for (const busy of googleBusy || []) {
-    if (googleBlocks) break;
     const bStart = toMs(busy.start);
     const bEnd = toMs(busy.end);
     if (!Number.isFinite(bStart) || !Number.isFinite(bEnd)) continue;
     const busyId = busy.eventId || busy.id;
     if (busyId && own.has(busyId)) continue;
     const external = subtractOwnRanges(bStart, bEnd, ownIntervals);
+    let overlaps = false;
     for (const [fragStart, fragEnd] of external) {
       if (rangesOverlap(startMs, endMs, fragStart, fragEnd, bufferMs)) {
-        googleBlocks = true;
+        overlaps = true;
         break;
       }
     }
+    if (!overlaps) continue;
+    if (busyId) countedIds.add(String(busyId));
+    else anonymousBusy = true;
   }
-  if (googleBlocks) count += 1;
+  count += countedIds.size + (anonymousBusy ? 1 : 0);
   return count;
 }
 

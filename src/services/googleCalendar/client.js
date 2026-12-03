@@ -177,22 +177,30 @@ class GoogleCalendarClient {
    */
   async listEvents(token, { calendarId, timeMin, timeMax, timeZone }) {
     try {
-      const res = await axios.get(
-        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-          params: {
-            timeMin,
-            timeMax,
-            timeZone,
-            singleEvents: true,
-            orderBy: 'startTime',
-            maxResults: 250
-          },
-          timeout: 15000
-        }
-      );
-      return (res.data?.items || []).map((item) => {
+      const items = [];
+      let pageToken = '';
+      for (let page = 0; page < 5; page += 1) {
+        const res = await axios.get(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            params: {
+              timeMin,
+              timeMax,
+              timeZone,
+              singleEvents: true,
+              orderBy: 'startTime',
+              maxResults: 250,
+              pageToken: pageToken || undefined
+            },
+            timeout: 15000
+          }
+        );
+        items.push(...(res.data?.items || []));
+        pageToken = res.data?.nextPageToken || '';
+        if (!pageToken) break;
+      }
+      return items.map((item) => {
         const start = item.start?.dateTime || item.start?.date || '';
         const end = item.end?.dateTime || item.end?.date || '';
         return {

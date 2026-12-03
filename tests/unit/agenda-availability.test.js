@@ -77,6 +77,28 @@ describe('agenda availability', () => {
     expect(good.value.services[0]).not.toHaveProperty('capacity');
     expect(good.value.services[1]).not.toHaveProperty('capacity');
     expect(good.value.rules.appointmentsPerBlock).toBe(3);
+    expect(good.value.rules.calendarMode).toBe('separate');
+    expect(good.value.rules.offeredDays).toBe(10);
+    const customDays = normalizeAgenda({
+      timezone: TZ,
+      hours: baseHours(),
+      services: [{ name: 'X', durationMinutes: 30, active: true }],
+      rules: { offeredDays: 7 }
+    });
+    expect(customDays.ok).toBe(true);
+    expect(customDays.value.rules.offeredDays).toBe(7);
+    expect(normalizeAgenda({
+      timezone: TZ,
+      hours: baseHours(),
+      services: [{ name: 'X', durationMinutes: 30, active: true }],
+      rules: { offeredDays: 0 }
+    }).ok).toBe(false);
+    expect(normalizeAgenda({
+      timezone: TZ,
+      hours: baseHours(),
+      services: [{ name: 'X', durationMinutes: 30, active: true }],
+      rules: { offeredDays: 31 }
+    }).ok).toBe(false);
     expect(good.value.rules.calendarColumns).toBe(3);
     // calendarColumns se unifica con appointmentsPerBlock (columnas = cupo).
     const cols = normalizeAgenda({
@@ -319,6 +341,29 @@ describe('agenda availability', () => {
       const mins = (Date.parse(s.end) - Date.parse(s.start)) / 60000;
       return mins === 120;
     })).toBe(true);
+  });
+
+  it('counts each foreign Google event when the busy block has an id', () => {
+    const start = mondayNineUtc().getTime();
+    const end = start + 30 * 60000;
+    const googleBusy = [
+      { eventId: 'g1', start: new Date(start).toISOString(), end: new Date(end).toISOString() },
+      { eventId: 'g2', start: new Date(start).toISOString(), end: new Date(end).toISOString() }
+    ];
+    expect(countOccupancy({
+      startMs: start,
+      endMs: end,
+      appointments: [],
+      googleBusy,
+      ownEventIds: new Set(['g1']),
+      bufferMs: 0
+    })).toBe(1);
+    expect(normalizeAgenda({
+      timezone: TZ,
+      hours: baseHours(),
+      services: [{ name: 'X', durationMinutes: 30, active: true }],
+      rules: { calendarMode: 'combined' }
+    }).value.rules.calendarMode).toBe('combined');
   });
 
   it('offers starts every slotIntervalMinutes while each slot lasts service duration', () => {

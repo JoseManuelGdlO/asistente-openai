@@ -153,6 +153,8 @@ function normalizeRules(input) {
   if (!minNotice.ok) return minNotice;
   const maxDays = readInt(source.maxDaysAhead ?? defaults.maxDaysAhead, 1, 365, 'El máximo de días a futuro');
   if (!maxDays.ok) return maxDays;
+  const offeredDays = readInt(source.offeredDays ?? defaults.offeredDays, 1, 30, 'Los días que se muestran por consulta');
+  if (!offeredDays.ok) return offeredDays;
   const interval = readInt(
     source.slotIntervalMinutes ?? defaults.slotIntervalMinutes,
     5,
@@ -175,10 +177,12 @@ function normalizeRules(input) {
     value: {
       minNoticeMinutes: minNotice.value,
       maxDaysAhead: maxDays.value,
+      offeredDays: offeredDays.value,
       slotIntervalMinutes: interval.value,
       bufferMinutes: buffer.value,
       appointmentsPerBlock: perBlock.value,
       calendarColumns: perBlock.value,
+      calendarMode: source.calendarMode === 'combined' ? 'combined' : 'separate',
       allowCancel: source.allowCancel !== false,
       allowReschedule: source.allowReschedule !== false
     }

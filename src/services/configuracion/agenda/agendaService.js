@@ -90,6 +90,46 @@ function appointmentsPerBlockOf(rules) {
   return Math.min(CAPACITY_MAX, Math.max(CAPACITY_MIN, number));
 }
 
+function offeredDaysOf(rules) {
+  const number = Number(rules?.offeredDays ?? 10);
+  if (!Number.isInteger(number)) return 10;
+  return Math.min(30, Math.max(1, number));
+}
+
+function calendarModeOf(rules) {
+  return rules?.calendarMode === 'combined' ? 'combined' : 'separate';
+}
+
+function listedEventToRange(item, timezone) {
+  if (!item?.id || item.start == null || item.end == null) return null;
+  let start = item.start;
+  let end = item.end;
+  const allDay = Boolean(item.allDay)
+    || (/^\d{4}-\d{2}-\d{2}$/.test(String(start)) && /^\d{4}-\d{2}-\d{2}$/.test(String(end)));
+  if (allDay) {
+    start = zonedToUtc(String(start).slice(0, 10), '00:00', timezone).toISOString();
+    end = zonedToUtc(String(end).slice(0, 10), '00:00', timezone).toISOString();
+  } else {
+    const startDate = new Date(start);
+    const endDate = new Date(end);
+    if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime())) return null;
+    start = startDate.toISOString();
+    end = endDate.toISOString();
+  }
+  const startDate = new Date(start);
+  const endDate = new Date(end);
+  if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime()) || endDate <= startDate) return null;
+  return {
+    id: item.id,
+    summary: item.summary || '(sin título)',
+    start,
+    end,
+    startLocal: formatLocal(startDate, timezone),
+    endLocal: formatLocal(endDate, timezone),
+    allDay
+  };
+}
+
 function bufferMsOf(rules) {
   return Math.max(0, Number(rules?.bufferMinutes) || 0) * 60000;
 }
@@ -516,6 +556,25 @@ class AgendaService {
     const selectedService = activeServices.find((service) => service.id === serviceIdInput)
       || activeServices[0]
       || null;
+    const calendarMode = calendarModeOf(doc.rules);
+    let googleEvents = [];
+    let googleStatus = { connected: false, ok: false, error: '' };
+    const calendarId = doc.connection?.calendarId || '';
+    const connected = doc.connection?.status === 'connected' && Boolean(calendarId);
+    if (connected) {
+      googleStatus.connected = true;
+      const loaded = await this.loadListedEvents(clientId, calendarId, timezone, fromMs, toMs);
+      if (loaded.revoked) {
+        googleStatus.error = 'Autorización vencida o revocada';
+      } else {
+        googleEvents = loaded.events.filter((item) => !ownEventIds.has(item.id));
+        googleStatus.ok = !loaded.error;
+        googleStatus.error = loaded.error || '';
+      }
+    }
+    const googleBusy = calendarMode === 'combined'
+      ? googleEvents.map((event) => ({ start: event.start, end: event.end, eventId: event.id }))
+      : [];
     // Cupo = columnas verticales del calendario (citas simultáneas por horario de inicio).
     const capacity = appointmentsPerBlockOf(doc.rules);
     const calendarColumns = Math.min(12, Math.max(1, capacity));
@@ -542,7 +601,7 @@ class AgendaService {
                 startMs,
                 endMs,
                 appointments: rows || [],
-                googleBusy: [],
+                googleBusy,
                 ownEventIds,
                 bufferMs
               })
@@ -565,59 +624,6 @@ class AgendaService {
       }
     }
 
-    let googleEvents = [];
-    let googleStatus = { connected: false, ok: false, error: '' };
-    const calendarId = doc.connection?.calendarId || '';
-    const connected = doc.connection?.status === 'connected' && Boolean(calendarId);
-    if (connected) {
-      googleStatus.connected = true;
-      try {
-        const token = await this.ensureAccessToken(clientId);
-        const raw = typeof this.google.listEvents === 'function'
-          ? await this.google.listEvents(token, {
-            calendarId,
-            timeMin: new Date(fromMs).toISOString(),
-            timeMax: new Date(toMs).toISOString(),
-            timeZone: timezone
-          })
-          : [];
-        googleEvents = (Array.isArray(raw) ? raw : [])
-          .filter((item) => item?.id && !ownEventIds.has(item.id))
-          .map((item) => {
-            let start = item.start;
-            let end = item.end;
-            if (item.allDay || (/^\d{4}-\d{2}-\d{2}$/.test(String(start)) && /^\d{4}-\d{2}-\d{2}$/.test(String(end)))) {
-              const startDate = String(start).slice(0, 10);
-              const endDate = String(end).slice(0, 10);
-              start = zonedToUtc(startDate, '00:00', timezone).toISOString();
-              end = zonedToUtc(endDate, '00:00', timezone).toISOString();
-            } else {
-              start = new Date(start).toISOString();
-              end = new Date(end).toISOString();
-            }
-            const startDate = new Date(start);
-            const endDate = new Date(end);
-            return {
-              id: item.id,
-              summary: item.summary || '(sin título)',
-              start,
-              end,
-              startLocal: Number.isFinite(startDate.getTime()) ? formatLocal(startDate, timezone) : '',
-              endLocal: Number.isFinite(endDate.getTime()) ? formatLocal(endDate, timezone) : '',
-              allDay: Boolean(item.allDay)
-            };
-          })
-          .filter((item) => item.startLocal && item.endLocal);
-        googleStatus.ok = true;
-      } catch (error) {
-        if (error.code === 'revoked') await this.markRevoked(clientId, error.message);
-        googleStatus.error = String(error?.message || error);
-        console.warn(
-          `Agenda ${clientId}: preview Google no disponible (${error.code || error.message})`
-        );
-      }
-    }
-
     return {
       timezone,
       weekStart,
@@ -626,6 +632,7 @@ class AgendaService {
       appointments,
       googleEvents,
       google: googleStatus,
+      calendarMode,
       services: serviceList,
       serviceId: selectedService?.id || '',
       serviceName: selectedService?.name || '',
@@ -680,12 +687,81 @@ class AgendaService {
   }
 
   /**
+   * Eventos del Google Calendar conectado en [fromMs, toMs).
+   * revoked solo si la autorización ya no sirve. Otros fallos dejan events vacío.
+   */
+  async loadListedEvents(clientId, calendarId, timezone, fromMs, toMs) {
+    if (!calendarId || typeof this.google.listEvents !== 'function') {
+      return { revoked: false, events: [] };
+    }
+    try {
+      const token = await this.ensureAccessToken(clientId);
+      const raw = await this.google.listEvents(token, {
+        calendarId,
+        timeMin: new Date(fromMs).toISOString(),
+        timeMax: new Date(toMs).toISOString(),
+        timeZone: timezone
+      });
+      const events = (Array.isArray(raw) ? raw : [])
+        .map((item) => listedEventToRange(item, timezone))
+        .filter(Boolean);
+      return { revoked: false, events };
+    } catch (error) {
+      if (error.code === 'revoked') {
+        await this.markRevoked(clientId, error.message);
+        return { revoked: true, events: [] };
+      }
+      console.warn(
+        `Agenda ${clientId}: eventos de Google no disponibles (${error.code || error.message})`
+      );
+      return { revoked: false, events: [], error: String(error?.message || error) };
+    }
+  }
+
+  /** Citas de Google que no son espejo de una cita de este bot. */
+  busyFromEvents(events, ownEventIds) {
+    const own = ownEventIds instanceof Set ? ownEventIds : new Set(ownEventIds || []);
+    return (events || [])
+      .filter((event) => event?.id && !own.has(event.id))
+      .map((event) => ({ start: event.start, end: event.end, eventId: event.id }));
+  }
+
+  /**
+   * En modo combinado, las citas ajenas de Google ocupan cupo.
+   * En modo aparte no se consultan.
+   */
+  async externalBusyForRange(runtime, fromMs, toMs, ownEventIds) {
+    if (calendarModeOf(runtime.rules) !== 'combined' || !runtime.calendarId) {
+      return { revoked: false, busy: [] };
+    }
+    const loaded = await this.loadListedEvents(
+      runtime.clientId, runtime.calendarId, runtime.timezone, fromMs, toMs
+    );
+    if (loaded.revoked) return { revoked: true, busy: [] };
+    return { revoked: false, busy: this.busyFromEvents(loaded.events, ownEventIds) };
+  }
+
+  async externalBusyAround(runtime, slot, ownEventIds) {
+    const buffer = bufferMsOf(runtime.rules);
+    return this.externalBusyForRange(
+      runtime,
+      slot.start.getTime() - buffer - 60000,
+      slot.end.getTime() + buffer + 60000,
+      ownEventIds
+    );
+  }
+
+  /**
    * Horarios libres entre dos fechas locales.
    * Fuente de verdad: nuestra agenda (citas confirmadas en Firestore) + horarios/cupos/excepciones.
-   * Google Calendar solo se usa después para sincronizar eventos; no filtra la oferta.
+   * En modo combinado también ocupan las citas ajenas del Google Calendar conectado.
    */
   async findSlots(runtime, service, fromDate, toDate, options = {}) {
     const { appointments, ownEventIds } = await this.occupancySnapshot(runtime.clientId);
+    const fromMs = zonedToUtc(fromDate, '00:00', runtime.timezone).getTime();
+    const toMs = zonedToUtc(addDays(toDate, 1), '00:00', runtime.timezone).getTime();
+    const external = await this.externalBusyForRange(runtime, fromMs, toMs, ownEventIds);
+    if (external.revoked) return { revoked: true, slots: [], dates: [] };
     const result = buildAvailableSlots({
       now: this.now(),
       timeZone: runtime.timezone,
@@ -696,7 +772,7 @@ class AgendaService {
       fromDate,
       toDate,
       appointments,
-      googleBusy: [],
+      googleBusy: external.busy,
       ownEventIds,
       limit: options.limit,
       onePerDay: Boolean(options.onePerDay),
@@ -921,9 +997,9 @@ class AgendaService {
     let found;
     try {
       // Día concreto: devolver todos los huecos libres de la jornada (tope alto por intervalo mínimo 5 min).
-      // Modo fechas: hasta 10 días con al menos un hueco.
+      // Modo fechas: hasta offeredDays días con al menos un hueco.
       found = await this.findSlots(runtime, service, requestedDate || today, requestedDate || horizon, {
-        limit: dayMode ? 10 : 288,
+        limit: dayMode ? offeredDaysOf(runtime.rules) : 288,
         onePerDay: dayMode
       });
     } catch (_error) {
@@ -1028,6 +1104,10 @@ class AgendaService {
     if (mode === 'blocked') {
       return { success: false, error: 'Este canal no puede modificar la agenda.', instruction: 'No confirmes la cita.' };
     }
+    const external = await this.externalBusyAround(runtime, slot);
+    if (external.revoked) {
+      return { success: false, error: REVOKED_RESULT.error, phase: 'revoked', instruction: REVOKED_RESULT.instruction };
+    }
 
     const view = {
       service: brief(service),
@@ -1041,7 +1121,7 @@ class AgendaService {
     };
 
     if (mode === 'dry') {
-      if (await this.slotIsFull(runtime, service, slot, [])) {
+      if (await this.slotIsFull(runtime, service, slot, external.busy)) {
         return this.slotFullResult(runtime, service, slot);
       }
       return {
@@ -1063,7 +1143,7 @@ class AgendaService {
       customerAddress,
       customerPhone: cleanPhone(context.userId),
       notes: typeof args.notes === 'string' ? args.notes.trim() : '',
-      googleBusy: [],
+      googleBusy: external.busy,
       rules: runtime.rules
     });
     if (!booked.ok) {
@@ -1124,6 +1204,12 @@ class AgendaService {
     if (mode === 'blocked') {
       return { success: false, error: 'Este canal no puede modificar la agenda.', instruction: 'No confirmes el cambio.' };
     }
+    const { ownEventIds } = await this.occupancySnapshot(runtime.clientId);
+    if (current.eventId) ownEventIds.add(current.eventId);
+    const external = await this.externalBusyAround(runtime, slot, ownEventIds);
+    if (external.revoked) {
+      return { success: false, error: REVOKED_RESULT.error, phase: 'revoked', instruction: REVOKED_RESULT.instruction };
+    }
     if (mode === 'dry') {
       return {
         success: false,
@@ -1142,7 +1228,7 @@ class AgendaService {
       service,
       start: slot.start,
       end: slot.end,
-      googleBusy: [],
+      googleBusy: external.busy,
       rules: runtime.rules
     });
     if (!moved.ok) {

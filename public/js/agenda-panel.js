@@ -87,12 +87,14 @@
         slotsByDate[date].push(slot);
       }
 
+      const combined = preview.calendarMode === 'combined';
       const dayColumns = days.map((day) => {
         const blocks = (slotsByDate[day.date] || []).slice().sort((a, b) => (
           String(a.startLocal).localeCompare(String(b.startLocal))
         ));
         const dayApts = aptsByDate[day.date] || [];
         const dayGoogle = googleByDate[day.date] || [];
+        const placedGoogle = new Set();
         const laneCols = [];
         for (let lane = 0; lane < lanes; lane += 1) {
           const cells = blocks.map((block) => {
@@ -106,13 +108,31 @@
                 String(a.start).localeCompare(String(b.start))
                 || String(a.id || '').localeCompare(String(b.id || ''))
               ));
-            const apt = inBlock[lane] || null;
+            const locals = inBlock;
+            const startsHere = (item) => String(item.start || '') === String(block.start || '')
+              || String(item.startLocal || '').slice(0, 16) === String(block.startLocal || '').slice(0, 16);
+            const googles = combined
+              ? dayGoogle.filter(startsHere).sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')))
+              : [];
+            const apt = locals[lane] || null;
+            const googleEvent = apt ? null : (googles[lane - locals.length] || null);
+            if (googleEvent) placedGoogle.add(googleEvent.id);
             if (apt) {
               const label = [apt.customerName, apt.serviceName].filter(Boolean).join(' · ') || 'Cita';
               const endHm = aptEndHm(apt);
               const title = `${startHm}–${endHm} · ${label}${apt.customerAddress ? ` · ${apt.customerAddress}` : ''}${apt.sync ? ` · sync: ${apt.sync}` : ''}`;
               return `<div class="agenda-preview-cell is-booked" title="${escapeHtml(title)}">
                 <strong>${escapeHtml(startHm)}</strong>
+                <span>${escapeHtml(label)}</span>
+              </div>`;
+            }
+            if (googleEvent) {
+              const label = googleEvent.summary || 'Google';
+              const eventStartHm = String(googleEvent.startLocal || '').slice(11, 16) || startHm;
+              const eventEndHm = String(googleEvent.endLocal || '').slice(11, 16);
+              const title = `${eventStartHm}–${eventEndHm} · ${label} · Google Calendar`;
+              return `<div class="agenda-preview-cell is-google" title="${escapeHtml(title)}">
+                <strong>${escapeHtml(eventStartHm)}</strong>
                 <span>${escapeHtml(label)}</span>
               </div>`;
             }
@@ -138,20 +158,21 @@
             </div>
           `);
         }
-        const googleBits = dayGoogle.map((event) => {
+        const googleBits = dayGoogle.filter((event) => !placedGoogle.has(event.id)).map((event) => {
           const startHm = String(event.startLocal || '').slice(11, 16);
           const endHm = String(event.endLocal || '').slice(11, 16);
           const label = event.summary || 'Google';
-          return `<div class="agenda-preview-google-chip" title="${escapeHtml(`${startHm}–${endHm} · ${label}`)}">${escapeHtml(startHm)} ${escapeHtml(label)}</div>`;
+          const when = event.allDay ? 'Todo el día' : `${startHm}–${endHm}`;
+          return `<div class="agenda-preview-google-chip" title="${escapeHtml(`${event.startLocal || ''} · ${label}`)}">${escapeHtml(when)} ${escapeHtml(label)}</div>`;
         }).join('');
         const head = `${WEEKDAY_SHORT[day.weekday] || day.weekday} ${Number(String(day.date).slice(8, 10))}`;
         return `
           <div class="agenda-preview-day ${day.closed ? 'is-closed' : ''}">
             <div class="agenda-preview-day-head" title="${escapeHtml(day.label || '')}">${escapeHtml(head)}</div>
+            ${googleBits ? `<div class="agenda-preview-google-row">${googleBits}</div>` : ''}
             <div class="agenda-preview-lanes" style="grid-template-columns: repeat(${lanes}, minmax(0, 1fr))">
               ${laneCols.join('')}
             </div>
-            ${googleBits ? `<div class="agenda-preview-google-row">${googleBits}</div>` : ''}
           </div>
         `;
       }).join('');
@@ -330,10 +351,12 @@
       state.rules = {
         minNoticeMinutes: num('[data-rule="minNoticeMinutes"]', state.rules?.minNoticeMinutes),
         maxDaysAhead: num('[data-rule="maxDaysAhead"]', state.rules?.maxDaysAhead),
+        offeredDays: num('[data-rule="offeredDays"]', state.rules?.offeredDays ?? 10),
         slotIntervalMinutes: num('[data-rule="slotIntervalMinutes"]', state.rules?.slotIntervalMinutes ?? 30),
         bufferMinutes: num('[data-rule="bufferMinutes"]', state.rules?.bufferMinutes),
         appointmentsPerBlock: num('[data-rule="appointmentsPerBlock"]', state.rules?.appointmentsPerBlock ?? 1),
         calendarColumns: num('[data-rule="appointmentsPerBlock"]', state.rules?.appointmentsPerBlock ?? 1),
+        calendarMode: container.querySelector('[data-rule="calendarMode"]')?.value === 'combined' ? 'combined' : 'separate',
         allowCancel: Boolean(container.querySelector('[data-rule="allowCancel"]')?.checked),
         allowReschedule: Boolean(container.querySelector('[data-rule="allowReschedule"]')?.checked)
       };
@@ -500,6 +523,13 @@
         <p class="muted">${calendarLine}</p>
         ${conn.lastError ? `<p class="calendar-warning">Último error de conexión: ${escapeHtml(conn.lastError)}</p>` : ''}
         ${picker}
+        <label>Uso del calendario de Google
+          <select data-rule="calendarMode" ${dis}>
+            <option value="separate" ${state.rules?.calendarMode === 'combined' ? '' : 'selected'}>Calendario aparte</option>
+            <option value="combined" ${state.rules?.calendarMode === 'combined' ? 'selected' : ''}>Calendario combinado</option>
+          </select>
+        </label>
+        <p class="muted">Aparte: las citas de Google no ocupan esta agenda. Combinado: las citas ya registradas en Google se adjuntan al calendario del sistema y ocupan cupo. Las que crea este bot no se cuentan dos veces.</p>
         ${!connected && inviteUrl ? `
           <div class="stack">
             <p class="muted">Link para que el cliente conecte su calendario:</p>
@@ -591,6 +621,8 @@
           <div class="stack">
             ${ruleNumber('minNoticeMinutes', 'Anticipación mínima (minutos)', 0, 10080)}
             ${ruleNumber('maxDaysAhead', 'Máximo de días a futuro', 1, 365)}
+            ${ruleNumber('offeredDays', 'Días que se muestran por consulta', 1, 30, 1, 10)}
+            <p class="muted">Cuántos días con horario libre lista el bot en la primera respuesta. El máximo de días a futuro sigue siendo el horizonte de búsqueda.</p>
             ${ruleNumber('slotIntervalMinutes', 'Incremento del calendario (minutos)', 5, 120, 5, 30)}
             <p class="muted">Cada cuántos minutos avanza el calendario y los horarios ofrecidos (default 30: 09:00, 09:30, 10:00…). Cada cita ocupa la <strong>duración del servicio</strong>.</p>
             ${ruleNumber('appointmentsPerBlock', 'Citas por bloque / columnas del calendario', 1, 12)}
