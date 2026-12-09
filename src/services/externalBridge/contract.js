@@ -37,11 +37,17 @@ function externalBridgeWrite(body) {
   }
 
   if (hasFlag) next.externalBridge = false;
-  if (!hasUrl) delete next.externalWebhookUrl;
-  else if (next.externalWebhookUrl && !isHttpsWebhookUrl(String(next.externalWebhookUrl).trim())) {
-    return { ok: false, error: 'La URL del webhook debe ser https' };
-  } else if (hasUrl) {
-    next.externalWebhookUrl = String(next.externalWebhookUrl || '').trim();
+  if (!hasUrl) {
+    delete next.externalWebhookUrl;
+  } else {
+    const url = String(next.externalWebhookUrl || '').trim();
+    if (!url) {
+      delete next.externalWebhookUrl;
+    } else if (!isHttpsWebhookUrl(url)) {
+      return { ok: false, error: 'La URL del webhook debe ser https' };
+    } else {
+      next.externalWebhookUrl = url;
+    }
   }
   return { ok: true, body: next };
 }

@@ -60,6 +60,13 @@ describe('externalBridge contract', () => {
     });
   });
 
+  it('con el switch apagado omite la URL si solo trae espacios', () => {
+    expect(externalBridgeWrite({ externalBridge: false, externalWebhookUrl: '   ' })).toEqual({
+      ok: true,
+      body: { externalBridge: false }
+    });
+  });
+
   it('un body sin campos del puente se devuelve igual', () => {
     expect(externalBridgeWrite({ name: 'Saru' })).toEqual({
       ok: true,
