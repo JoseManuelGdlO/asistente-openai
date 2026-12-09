@@ -54,6 +54,7 @@ function extractMetaInboundMessages(payload) {
       const phoneNumberId = String(metadata.phone_number_id || '').trim();
       const displayPhone = digitsOnly(metadata.display_phone_number);
       const inbound = Array.isArray(value.messages) ? value.messages : [];
+      const pushName = String(value.contacts?.[0]?.profile?.name || '');
       for (const message of inbound) {
         const type = String(message.type || 'text').toLowerCase();
         if (type === 'text') {
@@ -64,7 +65,9 @@ function extractMetaInboundMessages(payload) {
             body: String(message.text?.body || ''),
             type,
             phoneNumberId,
-            displayPhone
+            displayPhone,
+            pushName,
+            timestamp: String(message.timestamp || '')
           });
           continue;
         }
@@ -78,7 +81,9 @@ function extractMetaInboundMessages(payload) {
             mediaId: message.document?.id || null,
             filename: message.document?.filename || '',
             phoneNumberId,
-            displayPhone
+            displayPhone,
+            pushName,
+            timestamp: String(message.timestamp || '')
           });
         }
       }
