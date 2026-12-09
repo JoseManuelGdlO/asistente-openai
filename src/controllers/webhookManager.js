@@ -5,12 +5,16 @@ const MetaWhatsappManager = require('../managers/metaWhatsappManager');
 const MessageDebounceManager = require('../services/messageDebounceManager');
 const ChatSignals = require('../services/chatSignals');
 const { extractMetaInboundMessages } = require('../services/metaWebhook');
+const { forwardToN8n } = require('../services/externalBridge/forward');
+const TypingRefresh = require('../services/externalBridge/typingRefresh');
 
 class WebhookManager {
   constructor(ultraMsgManager, openAIManager, confirmationManager, userContextManager, documentStore = null, metaWhatsappManager = null, ownSystemManager = null) {
     this.ultraMsgManager = ultraMsgManager;
     this.ownSystemManager = ownSystemManager || new OwnSystemManager();
     this.metaWhatsappManager = metaWhatsappManager || new MetaWhatsappManager();
+    this.forwardToN8n = forwardToN8n;
+    this.typingRefresh = new TypingRefresh();
     this.openAIManager = openAIManager;
     this.confirmationManager = confirmationManager;
     this.userContextManager = userContextManager;
