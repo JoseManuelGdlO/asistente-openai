@@ -30,6 +30,8 @@ const { sendHttpError } = require('./utils/httpError');
 const { describeFirestoreTarget } = require('./services/firestoreEnv');
 const { mountAgendaRoutes } = require('./services/configuracion/agenda/routes');
 const { mountBlacklistRoutes } = require('./services/blacklist/routes');
+const { mountExternalBridgeRoutes } = require('./services/externalBridge/routes');
+const TypingRefresh = require('./services/externalBridge/typingRefresh');
 
 const ULTRAMSG_FIELD_KEYS = ['ULTRAMSG_TOKEN', 'ULTRAMSG_INSTANCE_ID', 'ULTRAMSG_WEBHOOK_TOKEN'];
 
@@ -1829,6 +1831,16 @@ function createApp(deps = {}) {
     requireAdminAuth,
     requireEditLock: (req, res, clientId) => requireEditLockHolder(firebaseService, req, res, clientId),
     commandManager
+  });
+
+  const bridge = deps.externalBridge || {};
+  if (webhookManager && !webhookManager.typingRefresh) {
+    webhookManager.typingRefresh = new TypingRefresh();
+  }
+  mountExternalBridgeRoutes(app, {
+    firebaseService,
+    metaWhatsappManager: bridge.metaWhatsappManager || webhookManager?.metaWhatsappManager,
+    typingRefresh: bridge.typingRefresh || webhookManager?.typingRefresh
   });
 
   return app;
