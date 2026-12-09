@@ -7,6 +7,7 @@ const ChatSignals = require('../services/chatSignals');
 const { extractMetaInboundMessages } = require('../services/metaWebhook');
 const { forwardToN8n } = require('../services/externalBridge/forward');
 const TypingRefresh = require('../services/externalBridge/typingRefresh');
+const { isHttpsWebhookUrl, buildN8nPayload } = require('../services/externalBridge/contract');
 
 class WebhookManager {
   constructor(ultraMsgManager, openAIManager, confirmationManager, userContextManager, documentStore = null, metaWhatsappManager = null, ownSystemManager = null) {
@@ -307,6 +308,40 @@ class WebhookManager {
 
   resolveClientRecord(clientId) {
     return this.commandManager.clientConfig?.[clientId] || null;
+  }
+
+  externalClientIsInactive(client) {
+    if (client?.botStatus === 'inactive') return true;
+    const mapStatus = this.commandManager.botStatus?.get?.(client.id);
+    return mapStatus === 'inactive';
+  }
+
+  async forwardExternalInbound(message, client) {
+    if (this.externalClientIsInactive(client)) {
+      return { processed: true, reason: 'bot_inactive', clientId: client.id };
+    }
+    if (message.type !== 'text') {
+      return { processed: true, reason: 'external_non_text', clientId: client.id };
+    }
+    if (!isHttpsWebhookUrl(client.externalWebhookUrl)) {
+      console.error('Bot externo sin URL https:', client.id);
+      return { processed: true, reason: 'external_webhook_missing', clientId: client.id };
+    }
+    this.typingRefresh.start({
+      phoneNumberId: message.phoneNumberId,
+      messageId: message.id,
+      showTyping: () => this.metaWhatsappManager.showTyping(message.id, client)
+    });
+    try {
+      await this.forwardToN8n({
+        url: String(client.externalWebhookUrl).trim(),
+        payload: buildN8nPayload(message)
+      });
+      return { processed: true, reason: 'external_forwarded', clientId: client.id };
+    } catch (error) {
+      this.typingRefresh.stopMessage(message.id);
+      throw error;
+    }
   }
 
   /**
@@ -766,6 +801,9 @@ class WebhookManager {
       last = await this.withWebhookDedup(`meta:${message.id}`, async () => {
         const clientId = await this.commandManager.getClientByMetaPhoneNumberId(message.phoneNumberId);
         const client = clientId ? this.resolveClientRecord(clientId) : null;
+        if (client?.externalBridge === true) {
+          return this.forwardExternalInbound(message, client);
+        }
         const result = await this.processMessage(
           {
             id: message.id,
