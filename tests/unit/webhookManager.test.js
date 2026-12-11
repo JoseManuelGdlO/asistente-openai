@@ -413,3 +413,144 @@ describe('WebhookManager', () => {
     expect(openAIManager.processMessage).not.toHaveBeenCalled();
   });
 });
+
+function metaPayload(message) {
+  return {
+    entry: [{
+      changes: [{
+        field: 'messages',
+        value: {
+          metadata: { phone_number_id: '555', display_phone_number: '52618' },
+          contacts: [{ profile: { name: 'Ana' } }],
+          messages: [message]
+        }
+      }]
+    }]
+  };
+}
+
+function externalManager(clientPatch = {}, commandPatch = {}) {
+  const created = createManager({
+    commandManager: {
+      isBotActive: jest.fn(() => true),
+      getClientByMetaPhoneNumberId: jest.fn().mockResolvedValue('C1'),
+      clientConfig: {
+        C1: {
+          id: 'C1',
+          externalBridge: true,
+          externalWebhookUrl: 'https://n8n.example/hook',
+          botStatus: 'active',
+          META_PHONE_NUMBER_ID: '555',
+          META_ACCESS_TOKEN: 'meta-token',
+          ...clientPatch
+        }
+      },
+      ...commandPatch
+    }
+  });
+  created.wm.forwardToN8n = jest.fn().mockResolvedValue(undefined);
+  jest.spyOn(created.wm, 'processMessage');
+  return created;
+}
+
+describe('puente externo', () => {
+  it('reenvía el texto y no llama a processMessage', async () => {
+    const { wm } = externalManager();
+    const result = await wm.handleMetaWebhook(metaPayload({
+      id: 'wamid.1',
+      from: '5216181556489',
+      timestamp: '1733760000',
+      type: 'text',
+      text: { body: 'hola' }
+    }));
+    expect(result.reason).toBe('external_forwarded');
+    expect(wm.processMessage).not.toHaveBeenCalled();
+    expect(wm.forwardToN8n).toHaveBeenCalledWith({
+      url: 'https://n8n.example/hook',
+      payload: {
+        messageId: 'wamid.1',
+        from: '5216181556489',
+        phoneNumberId: '555',
+        text: 'hola',
+        pushName: 'Ana',
+        timestamp: '1733760000'
+      }
+    });
+    expect(wm.metaWhatsappManager.showTyping).toHaveBeenCalledWith('wamid.1', expect.objectContaining({ id: 'C1' }));
+  });
+
+  it('un bot sin switch sigue a processMessage', async () => {
+    const { wm } = externalManager({ externalBridge: false });
+    wm.processMessage.mockResolvedValue({ response: null, reason: 'ai_queued' });
+    await wm.handleMetaWebhook(metaPayload({
+      id: 'wamid.2',
+      from: '5216181556489',
+      type: 'text',
+      text: { body: 'hola' }
+    }));
+    expect(wm.forwardToN8n).not.toHaveBeenCalled();
+    expect(wm.processMessage).toHaveBeenCalled();
+  });
+
+  it('no reenvía si está inactivo, si no es texto o si la URL no es https', async () => {
+    const inactive = externalManager({ botStatus: 'inactive' });
+    await inactive.wm.handleMetaWebhook(metaPayload({
+      id: 'wamid.3', from: '5211', type: 'text', text: { body: 'hola' }
+    }));
+    expect(inactive.wm.forwardToN8n).not.toHaveBeenCalled();
+    expect(inactive.wm.processMessage).not.toHaveBeenCalled();
+
+    const document = externalManager();
+    await document.wm.handleMetaWebhook(metaPayload({
+      id: 'wamid.4',
+      from: '5211',
+      type: 'document',
+      document: { id: 'doc', filename: 'a.pdf' }
+    }));
+    expect(document.wm.forwardToN8n).not.toHaveBeenCalled();
+    expect(document.wm.processMessage).not.toHaveBeenCalled();
+
+    const badUrl = externalManager({ externalWebhookUrl: 'http://n8n.example/hook' });
+    const missing = await badUrl.wm.handleMetaWebhook(metaPayload({
+      id: 'wamid.5', from: '5211', type: 'text', text: { body: 'hola' }
+    }));
+    expect(missing.reason).toBe('external_webhook_missing');
+    expect(badUrl.wm.processMessage).not.toHaveBeenCalled();
+  });
+
+  it('si n8n no acepta, suelta el dedup y apaga typing', async () => {
+    const { wm, firebaseService } = externalManager();
+    wm.forwardToN8n.mockRejectedValue(new Error('n8n respondió 500'));
+    const stopMessage = jest.spyOn(wm.typingRefresh, 'stopMessage');
+    await expect(wm.handleMetaWebhook(metaPayload({
+      id: 'wamid.6', from: '5211', type: 'text', text: { body: 'hola' }
+    }))).rejects.toThrow('n8n respondió 500');
+    expect(firebaseService.releaseWebhookMessage).toHaveBeenCalledWith('meta:wamid.6');
+    expect(firebaseService.markWebhookMessageCompleted).not.toHaveBeenCalled();
+    expect(stopMessage).toHaveBeenCalledWith('wamid.6');
+  });
+
+  it('un segundo webhook con el mismo id no reenvía', async () => {
+    const { wm, firebaseService } = externalManager();
+    firebaseService.tryClaimWebhookMessage
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const payload = metaPayload({
+      id: 'wamid.7', from: '5211', type: 'text', text: { body: 'hola' }
+    });
+    await wm.handleMetaWebhook(payload);
+    const second = await wm.handleMetaWebhook(payload);
+    expect(second.reason).toBe('already_processed');
+    expect(wm.forwardToN8n).toHaveBeenCalledTimes(1);
+  });
+
+  it('si showTyping falla, el reenvío sigue', async () => {
+    const { wm } = externalManager();
+    wm.metaWhatsappManager.showTyping.mockRejectedValue(new Error('typing down'));
+    const result = await wm.handleMetaWebhook(metaPayload({
+      id: 'wamid.8', from: '5211', type: 'text', text: { body: 'hola' }
+    }));
+    expect(result.reason).toBe('external_forwarded');
+    expect(wm.forwardToN8n).toHaveBeenCalled();
+  });
+});

@@ -118,7 +118,8 @@ function createStubDeps(overrides = {}) {
     firebaseService,
     commandManager,
     metaSignup: overrides.metaSignup,
-    agendaService: overrides.agendaService || null
+    agendaService: overrides.agendaService || null,
+    externalBridge: overrides.externalBridge || null
   };
 }
 

@@ -29,6 +29,9 @@
   ],
   "author": "",
   "license": "ISC",
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
     "axios": "^1.9.0",
     "body-parser": "^2.2.0",

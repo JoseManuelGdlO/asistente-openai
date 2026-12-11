@@ -30,6 +30,9 @@ const { sendHttpError } = require('./utils/httpError');
 const { describeFirestoreTarget } = require('./services/firestoreEnv');
 const { mountAgendaRoutes } = require('./services/configuracion/agenda/routes');
 const { mountBlacklistRoutes } = require('./services/blacklist/routes');
+const { mountExternalBridgeRoutes } = require('./services/externalBridge/routes');
+const { externalBridgeWrite } = require('./services/externalBridge/contract');
+const TypingRefresh = require('./services/externalBridge/typingRefresh');
 
 const ULTRAMSG_FIELD_KEYS = ['ULTRAMSG_TOKEN', 'ULTRAMSG_INSTANCE_ID', 'ULTRAMSG_WEBHOOK_TOKEN'];
 
@@ -814,6 +817,18 @@ function createApp(deps = {}) {
 
   app.post('/clients', requireAdminAuth, async (req, res) => {
     try {
+      if (!req.body.name || !req.body.adminPhone) {
+        return res.status(400).json({
+          ok: false,
+          error: 'name y adminPhone son requeridos'
+        });
+      }
+
+      const prepared = externalBridgeWrite(req.body);
+      if (!prepared.ok) {
+        return res.status(400).json({ ok: false, error: prepared.error });
+      }
+
       const {
         id,
         name,
@@ -824,17 +839,12 @@ function createApp(deps = {}) {
         config,
         responseSchema,
         botStatus,
+        externalBridge,
+        externalWebhookUrl,
         ULTRAMSG_TOKEN,
         ULTRAMSG_INSTANCE_ID,
         ULTRAMSG_WEBHOOK_TOKEN
-      } = req.body;
-
-      if (!name || !adminPhone) {
-        return res.status(400).json({
-          ok: false,
-          error: 'name y adminPhone son requeridos'
-        });
-      }
+      } = prepared.body;
 
       const normalizedPrompt = typeof prompt === 'string' ? prompt : '';
       const invite = createInviteToken();
@@ -857,6 +867,12 @@ function createApp(deps = {}) {
       });
       if (assistantPhone) {
         clientPayload.assistantPhone = assistantPhone;
+      }
+      if (Object.prototype.hasOwnProperty.call(prepared.body, 'externalBridge')) {
+        clientPayload.externalBridge = externalBridge;
+      }
+      if (Object.prototype.hasOwnProperty.call(prepared.body, 'externalWebhookUrl')) {
+        clientPayload.externalWebhookUrl = externalWebhookUrl;
       }
 
       const result = await webhookManager.commandManager.createClient(
@@ -892,7 +908,11 @@ function createApp(deps = {}) {
     try {
       const { clientId } = req.params;
       if (!(await requireEditLockHolder(firebaseService, req, res, clientId))) return;
-      const updateData = stripEmptyUltraMsgFields(req.body);
+      const prepared = externalBridgeWrite(req.body);
+      if (!prepared.ok) {
+        return res.status(400).json({ ok: false, error: prepared.error });
+      }
+      const updateData = stripEmptyUltraMsgFields(prepared.body);
 
       const updatedClient = await webhookManager.commandManager.updateClient(clientId, updateData);
 
@@ -1829,6 +1849,16 @@ function createApp(deps = {}) {
     requireAdminAuth,
     requireEditLock: (req, res, clientId) => requireEditLockHolder(firebaseService, req, res, clientId),
     commandManager
+  });
+
+  const bridge = deps.externalBridge || {};
+  if (webhookManager && !webhookManager.typingRefresh) {
+    webhookManager.typingRefresh = new TypingRefresh();
+  }
+  mountExternalBridgeRoutes(app, {
+    firebaseService,
+    metaWhatsappManager: bridge.metaWhatsappManager || webhookManager?.metaWhatsappManager,
+    typingRefresh: bridge.typingRefresh || webhookManager?.typingRefresh
   });
 
   return app;

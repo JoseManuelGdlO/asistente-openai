@@ -889,6 +889,7 @@
     const hasToken = Boolean(client.ULTRAMSG_TOKEN);
     const hasInstance = Boolean(client.ULTRAMSG_INSTANCE_ID);
     const hasWebhook = Boolean(client.ULTRAMSG_WEBHOOK_TOKEN);
+    const externalOn = client.externalBridge === true;
     return `
       ${isEdit ? '' : `
         <div>
@@ -916,6 +917,17 @@
           <option value="active" ${client.botStatus !== 'inactive' ? 'selected' : ''}>Activo</option>
           <option value="inactive" ${client.botStatus === 'inactive' ? 'selected' : ''}>Inactivo</option>
         </select>
+      </div>
+      <div>
+        <label>
+          <input id="client-external-bridge" type="checkbox" ${externalOn ? 'checked' : ''}>
+          Respuesta externa
+        </label>
+        <p class="hint">Si está activo, el mensaje de WhatsApp se reenvía a n8n y este bot no usa OpenAI.</p>
+      </div>
+      <div id="client-external-url-wrap" ${externalOn ? '' : 'hidden'}>
+        <label for="client-external-url">URL del webhook</label>
+        <input id="client-external-url" type="url" placeholder="https://…" value="${escapeHtml(client.externalWebhookUrl || '')}">
       </div>
       ${isEdit && hasUltraMsg ? `
       <div>
@@ -963,6 +975,13 @@
     if (instanceId) body.ULTRAMSG_INSTANCE_ID = instanceId;
     if (token) body.ULTRAMSG_TOKEN = token;
     if (webhook) body.ULTRAMSG_WEBHOOK_TOKEN = webhook;
+    const externalToggle = document.getElementById('client-external-bridge');
+    if (externalToggle) {
+      body.externalBridge = externalToggle.checked;
+      if (externalToggle.checked) {
+        body.externalWebhookUrl = document.getElementById('client-external-url').value.trim();
+      }
+    }
     return body;
   }
 
@@ -980,6 +999,14 @@
         </div>
       </form>
     `;
+
+    const externalToggle = document.getElementById('client-external-bridge');
+    const externalWrap = document.getElementById('client-external-url-wrap');
+    if (externalToggle && externalWrap) {
+      externalToggle.addEventListener('change', () => {
+        externalWrap.hidden = !externalToggle.checked;
+      });
+    }
 
     document.getElementById('client-form').addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -1134,6 +1161,14 @@
         </div>
       </form>
     `;
+
+    const externalToggle = document.getElementById('client-external-bridge');
+    const externalWrap = document.getElementById('client-external-url-wrap');
+    if (externalToggle && externalWrap) {
+      externalToggle.addEventListener('change', () => {
+        externalWrap.hidden = !externalToggle.checked;
+      });
+    }
 
     if (!canEdit) {
       container.querySelectorAll('#client-form input, #client-form textarea, #client-form select, #client-form button').forEach((el) => {
