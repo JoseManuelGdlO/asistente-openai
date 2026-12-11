@@ -349,10 +349,11 @@
     return `<div class="${cls}${pending}">${escapeHtml(event.text || '')}</div>`;
   }
 
-  function renderPlaygroundLog(logEl, events) {
+  function renderPlaygroundLog(logEl, events, emptyText) {
     if (!logEl) return;
     if (!events.length) {
-      logEl.innerHTML = '<p class="muted playground-empty">Aún no hay mensajes. Prueba el Assistant guardado.</p>';
+      const text = emptyText || 'Aún no hay mensajes. Prueba el Assistant guardado.';
+      logEl.innerHTML = `<p class="muted playground-empty">${escapeHtml(text)}</p>`;
       return;
     }
     logEl.innerHTML = events.map(playgroundEventHtml).join('');
@@ -1365,6 +1366,21 @@
         </form>
         </div>
         <aside class="card playground-card stack">
+          ${client?.externalBridge === true ? `
+          <div class="page-head" style="margin:0">
+            <h2 class="playground-title">Probar webhook</h2>
+            <button type="button" id="playground-reset" class="btn-sm btn-secondary">Nueva conversación</button>
+          </div>
+          <p class="muted">Envía el texto al webhook del bot. No usa OpenAI ni WhatsApp. La respuesta de n8n no vuelve a este panel.</p>
+          <div>
+            <label for="playground-from">from</label>
+            <input id="playground-from" type="text" value="" placeholder="5216181556489" autocomplete="off">
+          </div>
+          <div>
+            <label for="playground-phone-number-id">phoneNumberId</label>
+            <input id="playground-phone-number-id" type="text" value="1155454487643627" placeholder="Id del número en Meta" autocomplete="off">
+          </div>
+          ` : `
           <div class="page-head" style="margin:0">
             <h2 class="playground-title">Probar Assistant</h2>
             <button type="button" id="playground-reset" class="btn-sm btn-secondary">Nueva conversación</button>
@@ -1377,6 +1393,7 @@
               <span>Permitir crear citas reales</span>
             </label>
           </div>
+          `}
           <div id="playground-log" class="playground-log"></div>
           <form id="playground-form" class="playground-composer">
             <textarea id="playground-input" rows="3" placeholder="Escribe un mensaje de prueba…"></textarea>
@@ -1406,6 +1423,8 @@
 
     const playgroundLog = document.getElementById('playground-log');
     const playgroundInput = document.getElementById('playground-input');
+    const externalPlayground = client?.externalBridge === true;
+    const externalEmpty = 'Aún no hay mensajes.';
     let playgroundWatchId = 0;
 
     function playgroundEventsFromState(res) {
@@ -1427,7 +1446,7 @@
 
     function clearPlaygroundLog() {
       playgroundWatchId += 1;
-      renderPlaygroundLog(playgroundLog, []);
+      renderPlaygroundLog(playgroundLog, [], externalPlayground ? externalEmpty : undefined);
     }
 
     async function refreshPlaygroundView() {
@@ -1725,6 +1744,10 @@
 
     document.getElementById('playground-reset').addEventListener('click', async () => {
       if (!confirm('¿Empezar una nueva conversación de prueba? Se borra solo el historial del playground.')) return;
+      if (externalPlayground) {
+        clearPlaygroundLog();
+        return;
+      }
       try {
         await api(
           `/sessions/${encodeURIComponent(playgroundUserId(clientId))}/${encodeURIComponent(clientId)}`,
@@ -1742,6 +1765,27 @@
       if (!message) return;
 
       playgroundInput.value = '';
+
+      if (externalPlayground) {
+        const phoneNumberId = document.getElementById('playground-phone-number-id').value.trim();
+        const from = document.getElementById('playground-from').value.trim();
+        appendPlaygroundEvents(playgroundLog, [{ kind: 'message', role: 'user', text: message }]);
+        try {
+          await api(`/playground/${encodeURIComponent(clientId)}/chat`, {
+            method: 'POST',
+            body: { message, phoneNumberId, from }
+          });
+          appendPlaygroundEvents(playgroundLog, [{ kind: 'status', text: 'Enviado al webhook' }]);
+        } catch (err) {
+          appendPlaygroundEvents(playgroundLog, [{
+            kind: 'status',
+            text: err.message || 'No se pudo enviar al webhook'
+          }]);
+        } finally {
+          playgroundInput.focus();
+        }
+        return;
+      }
 
       try {
         const result = await api(`/playground/${encodeURIComponent(clientId)}/chat`, {
@@ -1857,7 +1901,8 @@
       });
     }
 
-    document.getElementById('playground-calendar-write').addEventListener('change', async (event) => {
+    const calendarWrite = document.getElementById('playground-calendar-write');
+    if (calendarWrite) calendarWrite.addEventListener('change', async (event) => {
       const next = event.target.checked;
       if (next && !window.confirm('Se crearán eventos reales en el Google Calendar conectado. ¿Activar la escritura de prueba?')) {
         event.target.checked = false;
@@ -1879,7 +1924,11 @@
       }
     });
 
-    await loadPlayground();
+    if (externalPlayground) {
+      renderPlaygroundLog(playgroundLog, [], externalEmpty);
+    } else {
+      await loadPlayground();
+    }
   }
 
   async function renderSessionsTab(container, clientId, page) {

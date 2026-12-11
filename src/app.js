@@ -31,7 +31,7 @@ const { describeFirestoreTarget } = require('./services/firestoreEnv');
 const { mountAgendaRoutes } = require('./services/configuracion/agenda/routes');
 const { mountBlacklistRoutes } = require('./services/blacklist/routes');
 const { mountExternalBridgeRoutes } = require('./services/externalBridge/routes');
-const { externalBridgeWrite } = require('./services/externalBridge/contract');
+const { externalBridgeWrite, isHttpsWebhookUrl, buildN8nPayload } = require('./services/externalBridge/contract');
 const TypingRefresh = require('./services/externalBridge/typingRefresh');
 
 const ULTRAMSG_FIELD_KEYS = ['ULTRAMSG_TOKEN', 'ULTRAMSG_INSTANCE_ID', 'ULTRAMSG_WEBHOOK_TOKEN'];
@@ -53,6 +53,36 @@ function stripEmptyUltraMsgFields(data) {
 
 function playgroundUserId(clientId) {
   return `playground_${clientId}`;
+}
+
+function playgroundClientRecord(webhookManager, clientId) {
+  const config = webhookManager?.commandManager?.getClientConfig?.();
+  if (!config || typeof config !== 'object') return null;
+  return config[clientId] || null;
+}
+
+async function forwardPlaygroundExternal(webhookManager, client, phoneNumberId, from, message) {
+  const url = String(client?.externalWebhookUrl || '').trim();
+  if (!isHttpsWebhookUrl(url)) {
+    const error = new Error('La respuesta externa requiere una URL https');
+    error.status = 400;
+    throw error;
+  }
+  const payload = buildN8nPayload({
+    id: `wamid.playground.${crypto.randomUUID()}`,
+    from,
+    phoneNumberId,
+    body: message,
+    pushName: 'Prueba del panel',
+    timestamp: String(Math.floor(Date.now() / 1000))
+  });
+  if (typeof webhookManager?.forwardToN8n !== 'function') {
+    const error = new Error('El reenvío externo no está disponible');
+    error.status = 500;
+    throw error;
+  }
+  await webhookManager.forwardToN8n({ url, payload });
+  return payload;
 }
 
 function assistantVersionHttpStatus(error) {
@@ -1146,6 +1176,49 @@ function createApp(deps = {}) {
           ok: false,
           error: 'message es requerido'
         });
+      }
+
+      const externalClient = playgroundClientRecord(webhookManager, clientId);
+      if (externalClient?.externalBridge === true) {
+        const phoneNumberId = typeof req.body?.phoneNumberId === 'string'
+          ? req.body.phoneNumberId.trim()
+          : '';
+        const from = typeof req.body?.from === 'string' ? req.body.from.trim() : '';
+        if (!phoneNumberId) {
+          return res.status(400).json({
+            ok: false,
+            error: 'phoneNumberId es requerido'
+          });
+        }
+        if (!from) {
+          return res.status(400).json({
+            ok: false,
+            error: 'from es requerido'
+          });
+        }
+        if (!isHttpsWebhookUrl(externalClient.externalWebhookUrl)) {
+          return res.status(400).json({
+            ok: false,
+            error: 'La respuesta externa requiere una URL https'
+          });
+        }
+        try {
+          const payload = await forwardPlaygroundExternal(
+            webhookManager,
+            externalClient,
+            phoneNumberId,
+            from,
+            message
+          );
+          return res.json({ ok: true, reason: 'external_forwarded', payload });
+        } catch (error) {
+          const status = error.status || 502;
+          console.error('Error reenviando playground externo:', error.message);
+          return res.status(status).json({
+            ok: false,
+            error: error.message || 'No se pudo enviar el mensaje al webhook'
+          });
+        }
       }
 
       const assistant = await webhookManager.commandManager.getAssistantConfig(clientId);
