@@ -32,7 +32,7 @@ const { mountAgendaRoutes } = require('./services/configuracion/agenda/routes');
 const { mountBlacklistRoutes } = require('./services/blacklist/routes');
 const { mountExternalBridgeRoutes } = require('./services/externalBridge/routes');
 const { createPlaygroundBridgeStore } = require('./services/externalBridge/playgroundBridgeStore');
-const { externalBridgeWrite, isHttpsWebhookUrl, buildN8nPayload } = require('./services/externalBridge/contract');
+const { externalBridgeWrite, isHttpsWebhookUrl, buildN8nPayload, PLAYGROUND_MESSAGE_PREFIX } = require('./services/externalBridge/contract');
 const TypingRefresh = require('./services/externalBridge/typingRefresh');
 
 const ULTRAMSG_FIELD_KEYS = ['ULTRAMSG_TOKEN', 'ULTRAMSG_INSTANCE_ID', 'ULTRAMSG_WEBHOOK_TOKEN'];
@@ -62,21 +62,23 @@ function playgroundClientRecord(webhookManager, clientId) {
   return config[clientId] || null;
 }
 
-async function forwardPlaygroundExternal(webhookManager, client, phoneNumberId, from, message) {
+async function forwardPlaygroundExternal(webhookManager, client, phoneNumberId, from, message, store, clientId) {
   const url = String(client?.externalWebhookUrl || '').trim();
   if (!isHttpsWebhookUrl(url)) {
     const error = new Error('La respuesta externa requiere una URL https');
     error.status = 400;
     throw error;
   }
+  const messageId = `${PLAYGROUND_MESSAGE_PREFIX}${crypto.randomUUID()}`;
   const payload = buildN8nPayload({
-    id: `wamid.playground.${crypto.randomUUID()}`,
+    id: messageId,
     from,
     phoneNumberId,
     body: message,
     pushName: 'Prueba del panel',
     timestamp: String(Math.floor(Date.now() / 1000))
   });
+  await store.saveTrial({ messageId, clientId, phoneNumberId, from, text: message });
   if (typeof webhookManager?.forwardToN8n !== 'function') {
     const error = new Error('El reenvío externo no está disponible');
     error.status = 500;
@@ -263,6 +265,7 @@ function createApp(deps = {}) {
   const firebaseService = deps.firebaseService
     || webhookManager?.commandManager?.firebaseService
     || null;
+  const playgroundBridge = deps.playgroundBridge || createPlaygroundBridgeStore(firebaseService);
   const commandManager = webhookManager?.commandManager || null;
 
   const app = express();
@@ -1134,6 +1137,28 @@ function createApp(deps = {}) {
   app.get('/playground/:clientId', requireAdminAuth, async (req, res) => {
     try {
       const { clientId } = req.params;
+      const externalClient = playgroundClientRecord(webhookManager, clientId);
+      if (externalClient?.externalBridge === true) {
+        const entries = await playgroundBridge.readLog(clientId);
+        const debounce = readDebounceConfig();
+        return res.json({
+          ok: true,
+          userId: playgroundUserId(clientId),
+          clientId,
+          externalBridge: true,
+          items: entries.map((entry) => ({
+            type: 'message',
+            role: entry.role === 'user' ? 'user' : 'assistant',
+            content: entry.text,
+            messageId: entry.messageId
+          })),
+          pendingMessages: [],
+          flushAt: null,
+          locked: false,
+          debounceMs: debounce.debounceMs,
+          debounceMaxMs: debounce.maxMs
+        });
+      }
       const assistant = await webhookManager.commandManager.getAssistantConfig(clientId);
       if (!assistant) {
         return res.status(404).json({
@@ -1163,6 +1188,21 @@ function createApp(deps = {}) {
         error: 'Error leyendo playground',
         details: error.message
       });
+    }
+  });
+
+  app.delete('/playground/:clientId/bridge-log', requireAdminAuth, async (req, res) => {
+    try {
+      const { clientId } = req.params;
+      const externalClient = playgroundClientRecord(webhookManager, clientId);
+      if (externalClient?.externalBridge !== true) {
+        return res.status(404).json({ ok: false, error: 'Bot externo no encontrado' });
+      }
+      await playgroundBridge.clearClient(clientId);
+      return res.json({ ok: true });
+    } catch (error) {
+      console.error('Error borrando log de prueba del puente:', error.message);
+      return res.status(500).json({ ok: false, error: 'No se pudo borrar la conversación de prueba' });
     }
   });
 
@@ -1209,7 +1249,9 @@ function createApp(deps = {}) {
             externalClient,
             phoneNumberId,
             from,
-            message
+            message,
+            playgroundBridge,
+            clientId
           );
           return res.json({ ok: true, reason: 'external_forwarded', payload });
         } catch (error) {
@@ -1929,7 +1971,6 @@ function createApp(deps = {}) {
   if (webhookManager && !webhookManager.typingRefresh) {
     webhookManager.typingRefresh = new TypingRefresh();
   }
-  const playgroundBridge = deps.playgroundBridge || createPlaygroundBridgeStore(firebaseService);
   mountExternalBridgeRoutes(app, {
     firebaseService,
     metaWhatsappManager: bridge.metaWhatsappManager || webhookManager?.metaWhatsappManager,
