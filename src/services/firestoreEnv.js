@@ -17,7 +17,9 @@ const ROOT_COLLECTIONS = Object.freeze([
   'assistant_edit_locks',
   'calendar_settings',
   'agenda_settings',
-  'agenda_appointments'
+  'agenda_appointments',
+  'playground_bridge_tickets',
+  'playground_bridge_logs'
 ]);
 
 function resolveFirestoreTarget(env = process.env) {

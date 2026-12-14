@@ -1,7 +1,9 @@
 const {
   isHttpsWebhookUrl,
   buildN8nPayload,
-  externalBridgeWrite
+  externalBridgeWrite,
+  isPlaygroundMessageId,
+  PLAYGROUND_MESSAGE_PREFIX
 } = require('../../src/services/externalBridge/contract');
 const { forwardToN8n } = require('../../src/services/externalBridge/forward');
 const TypingRefresh = require('../../src/services/externalBridge/typingRefresh');
@@ -72,6 +74,15 @@ describe('externalBridge contract', () => {
       ok: true,
       body: { name: 'Saru' }
     });
+  });
+
+  it('reconoce solo el messageId de la prueba del panel', () => {
+    expect(PLAYGROUND_MESSAGE_PREFIX).toBe('wamid.playground.');
+    expect(isPlaygroundMessageId('wamid.playground.abc')).toBe(true);
+    expect(isPlaygroundMessageId('wamid.playground.')).toBe(true);
+    expect(isPlaygroundMessageId('wamid.ABC')).toBe(false);
+    expect(isPlaygroundMessageId('WAMID.playground.abc')).toBe(false);
+    expect(isPlaygroundMessageId('')).toBe(false);
   });
 });
 

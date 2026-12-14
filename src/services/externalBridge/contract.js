@@ -1,3 +1,9 @@
+const PLAYGROUND_MESSAGE_PREFIX = 'wamid.playground.';
+
+function isPlaygroundMessageId(value) {
+  return String(value || '').startsWith(PLAYGROUND_MESSAGE_PREFIX);
+}
+
 function isHttpsWebhookUrl(value) {
   try {
     const url = new URL(String(value || '').trim());
@@ -53,6 +59,8 @@ function externalBridgeWrite(body) {
 }
 
 module.exports = {
+  PLAYGROUND_MESSAGE_PREFIX,
+  isPlaygroundMessageId,
   isHttpsWebhookUrl,
   buildN8nPayload,
   externalBridgeWrite

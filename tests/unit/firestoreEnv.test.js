@@ -23,7 +23,9 @@ describe('firestoreEnv', () => {
         assistant_edit_locks: 'assistant_edit_locks',
         calendar_settings: 'calendar_settings',
         agenda_settings: 'agenda_settings',
-        agenda_appointments: 'agenda_appointments'
+        agenda_appointments: 'agenda_appointments',
+        playground_bridge_tickets: 'playground_bridge_tickets',
+        playground_bridge_logs: 'playground_bridge_logs'
       }
     });
   });
