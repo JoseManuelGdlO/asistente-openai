@@ -1371,7 +1371,7 @@
             <h2 class="playground-title">Probar webhook</h2>
             <button type="button" id="playground-reset" class="btn-sm btn-secondary">Nueva conversación</button>
           </div>
-          <p class="muted">Envía el texto al webhook del bot. No usa OpenAI ni WhatsApp. La respuesta de n8n no vuelve a este panel.</p>
+          <p class="muted">Envía el texto al webhook del bot. No usa OpenAI ni WhatsApp. La respuesta del webhook aparece en este chat.</p>
           <div>
             <label for="playground-from">from</label>
             <input id="playground-from" type="text" value="" placeholder="5216181556489" autocomplete="off">
@@ -1426,9 +1426,14 @@
     const externalPlayground = client?.externalBridge === true;
     const externalEmpty = 'Aún no hay mensajes.';
     let playgroundWatchId = 0;
+    let externalWaitNote = '';
 
     function playgroundEventsFromState(res) {
       const events = playgroundItemsToEvents(res.items || []);
+      if (externalPlayground) {
+        if (externalWaitNote) events.push({ kind: 'status', text: externalWaitNote });
+        return events;
+      }
       for (const text of res.pendingMessages || []) {
         events.push({ kind: 'message', role: 'user', text, pending: true });
       }
@@ -1458,11 +1463,11 @@
     async function loadPlayground() {
       try {
         const res = await refreshPlaygroundView();
-        if ((res.pendingMessages || []).length || res.locked) {
+        if (!externalPlayground && ((res.pendingMessages || []).length || res.locked)) {
           watchPlaygroundUntilIdle();
         }
       } catch (err) {
-        renderPlaygroundLog(playgroundLog, []);
+        renderPlaygroundLog(playgroundLog, [], externalPlayground ? externalEmpty : undefined);
         showFlash(document.getElementById('form-flash'), err.message, 'err');
       }
     }
@@ -1486,6 +1491,41 @@
         }
         await sleep(400);
       }
+    }
+
+    const EXTERNAL_POLL_MS = 400;
+    const EXTERNAL_QUIET_POLLS = 8;
+    const EXTERNAL_WATCH_MS = 90000;
+
+    async function watchExternalReply(messageId) {
+      const id = ++playgroundWatchId;
+      externalWaitNote = 'Esperando la respuesta del webhook.';
+      let lastCount = -1;
+      let stable = 0;
+      const started = Date.now();
+      while (id === playgroundWatchId && Date.now() - started < EXTERNAL_WATCH_MS) {
+        const res = await refreshPlaygroundView();
+        if (id !== playgroundWatchId) return;
+        const count = (res.items || []).filter((item) => (
+          item.type === 'message' && item.role === 'assistant' && item.messageId === messageId
+        )).length;
+        if (count > 0 && count === lastCount) {
+          stable += 1;
+          if (stable >= EXTERNAL_QUIET_POLLS) {
+            if (id !== playgroundWatchId) return;
+            externalWaitNote = '';
+            await refreshPlaygroundView();
+            return;
+          }
+        } else {
+          stable = 0;
+        }
+        lastCount = count;
+        await sleep(EXTERNAL_POLL_MS);
+      }
+      if (id !== playgroundWatchId) return;
+      externalWaitNote = lastCount > 0 ? '' : 'Sin respuesta del webhook todavía.';
+      await refreshPlaygroundView();
     }
 
     let versionsLoaded = false;
@@ -1745,7 +1785,14 @@
     document.getElementById('playground-reset').addEventListener('click', async () => {
       if (!confirm('¿Empezar una nueva conversación de prueba? Se borra solo el historial del playground.')) return;
       if (externalPlayground) {
-        clearPlaygroundLog();
+        playgroundWatchId += 1;
+        try {
+          await api(`/playground/${encodeURIComponent(clientId)}/bridge-log`, { method: 'DELETE' });
+          externalWaitNote = '';
+          renderPlaygroundLog(playgroundLog, [], externalEmpty);
+        } catch (err) {
+          showFlash(document.getElementById('form-flash'), err.message, 'err');
+        }
         return;
       }
       try {
@@ -1769,14 +1816,21 @@
       if (externalPlayground) {
         const phoneNumberId = document.getElementById('playground-phone-number-id').value.trim();
         const from = document.getElementById('playground-from').value.trim();
-        appendPlaygroundEvents(playgroundLog, [{ kind: 'message', role: 'user', text: message }]);
         try {
-          await api(`/playground/${encodeURIComponent(clientId)}/chat`, {
+          const result = await api(`/playground/${encodeURIComponent(clientId)}/chat`, {
             method: 'POST',
             body: { message, phoneNumberId, from }
           });
-          appendPlaygroundEvents(playgroundLog, [{ kind: 'status', text: 'Enviado al webhook' }]);
+          const messageId = result?.payload?.messageId;
+          if (messageId) await watchExternalReply(messageId);
+          else await refreshPlaygroundView();
         } catch (err) {
+          externalWaitNote = '';
+          try {
+            await refreshPlaygroundView();
+          } catch {
+            // Si el log no se puede releer, queda el aviso de error.
+          }
           appendPlaygroundEvents(playgroundLog, [{
             kind: 'status',
             text: err.message || 'No se pudo enviar al webhook'
@@ -1924,11 +1978,7 @@
       }
     });
 
-    if (externalPlayground) {
-      renderPlaygroundLog(playgroundLog, [], externalEmpty);
-    } else {
-      await loadPlayground();
-    }
+    await loadPlayground();
   }
 
   async function renderSessionsTab(container, clientId, page) {
