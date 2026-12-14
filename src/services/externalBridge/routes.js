@@ -1,4 +1,5 @@
 const requireBridgeAuth = require('../../middleware/requireBridgeAuth');
+const { isPlaygroundMessageId } = require('./contract');
 
 async function loadExternalClient(firebaseService, phoneNumberId) {
   const id = String(phoneNumberId || '').trim();
@@ -13,12 +14,16 @@ function mountExternalBridgeRoutes(app, deps) {
   const firebaseService = deps.firebaseService;
   const metaWhatsappManager = deps.metaWhatsappManager;
   const typingRefresh = deps.typingRefresh;
+  const playgroundBridge = deps.playgroundBridge;
 
   app.post('/api/whatsapp/typing', requireBridgeAuth, async (req, res) => {
     const phoneNumberId = String(req.body?.phoneNumberId || '').trim();
     const messageId = String(req.body?.messageId || '').trim();
     if (!phoneNumberId || !messageId) {
       return res.status(400).json({ ok: false, error: 'phoneNumberId y messageId son requeridos' });
+    }
+    if (isPlaygroundMessageId(messageId)) {
+      return res.json({ ok: true });
     }
     try {
       const client = await loadExternalClient(firebaseService, phoneNumberId);
@@ -38,7 +43,20 @@ function mountExternalBridgeRoutes(app, deps) {
       return res.status(400).json({ ok: false, error: 'phoneNumberId, to y text son requeridos' });
     }
     const text = String(req.body.text || '');
+    const messageId = String(req.body?.messageId || '').trim();
     try {
+      if (isPlaygroundMessageId(messageId)) {
+        if (!playgroundBridge?.acceptPlaygroundReply) {
+          return res.status(404).json({ ok: false, error: 'Prueba de playground no encontrada' });
+        }
+        const outcome = await playgroundBridge.acceptPlaygroundReply({ messageId, phoneNumberId, text });
+        if (!outcome.found) {
+          return res.status(404).json({ ok: false, error: 'Prueba de playground no encontrada' });
+        }
+        if (typingRefresh) typingRefresh.stopPhone(phoneNumberId);
+        if (!outcome.sent) return res.json({ ok: true, sent: false });
+        return res.json({ ok: true, sent: true, playground: true });
+      }
       const client = await loadExternalClient(firebaseService, phoneNumberId);
       if (!client) return res.status(404).json({ ok: false, error: 'Bot externo no encontrado' });
       if (typingRefresh) typingRefresh.stopPhone(phoneNumberId);

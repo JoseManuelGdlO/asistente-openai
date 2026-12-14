@@ -1,4 +1,5 @@
 const { createApp } = require('../../src/app');
+const { MemoryPlaygroundBridgeStore } = require('../../src/services/externalBridge/playgroundBridgeStore');
 
 const ADMIN_TOKEN = process.env.ADMIN_API_TOKEN || 'test-admin-token';
 
@@ -124,12 +125,14 @@ function createStubDeps(overrides = {}) {
 }
 
 function createTestApp(overrides = {}) {
+  const playgroundBridge = overrides.playgroundBridge || new MemoryPlaygroundBridgeStore();
   const deps = createStubDeps(overrides);
   if (!overrides.metaSignup) {
     delete deps.metaSignup;
   }
+  deps.playgroundBridge = playgroundBridge;
   const app = createApp(deps);
-  return { app, deps, adminToken: ADMIN_TOKEN };
+  return { app, deps, adminToken: ADMIN_TOKEN, playgroundBridge };
 }
 
 function authHeader(token = ADMIN_TOKEN) {

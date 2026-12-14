@@ -31,6 +31,7 @@ const { describeFirestoreTarget } = require('./services/firestoreEnv');
 const { mountAgendaRoutes } = require('./services/configuracion/agenda/routes');
 const { mountBlacklistRoutes } = require('./services/blacklist/routes');
 const { mountExternalBridgeRoutes } = require('./services/externalBridge/routes');
+const { createPlaygroundBridgeStore } = require('./services/externalBridge/playgroundBridgeStore');
 const { externalBridgeWrite, isHttpsWebhookUrl, buildN8nPayload } = require('./services/externalBridge/contract');
 const TypingRefresh = require('./services/externalBridge/typingRefresh');
 
@@ -1928,10 +1929,12 @@ function createApp(deps = {}) {
   if (webhookManager && !webhookManager.typingRefresh) {
     webhookManager.typingRefresh = new TypingRefresh();
   }
+  const playgroundBridge = deps.playgroundBridge || createPlaygroundBridgeStore(firebaseService);
   mountExternalBridgeRoutes(app, {
     firebaseService,
     metaWhatsappManager: bridge.metaWhatsappManager || webhookManager?.metaWhatsappManager,
-    typingRefresh: bridge.typingRefresh || webhookManager?.typingRefresh
+    typingRefresh: bridge.typingRefresh || webhookManager?.typingRefresh,
+    playgroundBridge
   });
 
   return app;
